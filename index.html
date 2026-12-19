@@ -134,7 +134,7 @@
                     <div class="goal-progress-wrapper">
                         <div class="progress-info">
                             <span class="progress-pct" id="savings-pct">0%</span>
-                            <span class="progress-label" id="savings-label">距離目標還差 NT$ 0</span>
+                            <span class="progress-label" id="savings-label">尚未設定存錢目標</span>
                         </div>
                         <div class="progress-bar-bg">
                             <div class="progress-bar-fill" id="savings-bar" style="width: 0%;"></div>
@@ -151,11 +151,11 @@
                     <div class="budget-content">
                         <div class="budget-main">
                             <div class="budget-info">
-                                <div class="budget-val" id="budget-remaining">NT$ 0</div>
+                                <div class="budget-val" id="budget-remaining">未設定</div>
                                 <div class="budget-sub">剩餘可用額度</div>
                             </div>
                             <div class="budget-stat">
-                                <span id="budget-used-pct">已使用 0%</span>
+                                <span id="budget-used-pct">請先設定每月預算</span>
                             </div>
                         </div>
                         <div class="progress-bar-bg">
@@ -175,6 +175,7 @@
                         <button id="btn-trend-all" data-filter="all" style="padding: 6px 14px; border-radius: 8px; font-size: 0.75rem; font-weight: 600; cursor: pointer; background: rgba(255,255,255,0.08); color: var(--text-muted); border: 1px solid rgba(255,255,255,0.1); transition: all 0.3s ease;">全部</button>
                     </div>
                 </div>
+                <p id="networth-history-empty" style="color: var(--text-muted); font-size: 0.85rem;">尚無歷史紀錄；加入財務資料後，將從實際使用日起累積。</p>
                 <div class="chart-wrapper" style="height: 280px; position: relative; width: 100%;">
                     <canvas id="netWorthTrendChart"></canvas>
                 </div>
@@ -637,7 +638,9 @@
                     <div style="display: flex; gap: 15px; justify-content: center; flex-wrap: wrap;">
                         <button id="export-data-btn" class="action-btn" style="background: var(--primary); color: white; padding: 12px 24px; font-size: 1rem;"><i class="fa-solid fa-download"></i> 匯出 JSON 備份檔</button>
                         <button id="import-data-btn" class="action-btn" style="background: rgba(255,255,255,0.1); color: var(--text-main); padding: 12px 24px; font-size: 1rem;"><i class="fa-solid fa-upload"></i> 匯入並還原資料</button>
+                        <button id="reset-data-btn" class="action-btn" style="background: var(--danger); color: white; padding: 12px 24px; font-size: 1rem;"><i class="fa-solid fa-trash"></i> 清空所有財務資料</button>
                     </div>
+                    <p style="color: var(--text-muted); font-size: 0.8rem; margin-top: 15px;">清空前會下載目前資料的備份，並一併移除舊版資料與復原紀錄，讓帳戶、收支、投資、貸款和歷史紀錄全部歸零。</p>
                     
                     <!-- 隱藏的檔案上傳元件 -->
                     <input type="file" id="import-file" style="display:none;" accept=".json">
@@ -650,20 +653,20 @@
 
                     <!-- 即時匯率資訊區塊 -->
                     <div style="margin-top: 30px; border-top: 1px solid var(--border-color); padding-top: 20px; text-align: left;">
-                        <h3 style="margin-top: 0; font-size: 1.1rem; display: flex; align-items: center;"><i class="fa-solid fa-chart-line" style="color: var(--primary); margin-right: 8px;"></i> 即時匯率資訊 (對台幣 TWD)</h3>
-                        <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 15px;">資料來源自 Yahoo Finance，系統會自動在背景同步最新匯率以折算外幣資產。</p>
+                        <h3 style="margin-top: 0; font-size: 1.1rem; display: flex; align-items: center;"><i class="fa-solid fa-chart-line" style="color: var(--primary); margin-right: 8px;"></i> 匯率資訊 (對台幣 TWD)</h3>
+                        <p id="fx-rate-status" style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 15px;">正在取得報價；同步前以參考匯率估算，並非即時行情。</p>
                         <div style="display: flex; gap: 15px; justify-content: space-between; flex-wrap: wrap;">
                             <div class="card glass" style="flex: 1; min-width: 120px; text-align: center; padding: 15px; margin: 0; background: rgba(255,255,255,0.03);">
                                 <div style="font-size: 0.8rem; color: var(--text-muted);">USD 美金</div>
-                                <div id="rate-usd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">32.50</div>
+                                <div id="rate-usd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">32.50（參考值）</div>
                             </div>
                             <div class="card glass" style="flex: 1; min-width: 120px; text-align: center; padding: 15px; margin: 0; background: rgba(255,255,255,0.03);">
                                 <div style="font-size: 0.8rem; color: var(--text-muted);">HKD 港幣</div>
-                                <div id="rate-hkd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">4.15</div>
+                                <div id="rate-hkd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">4.15（參考值）</div>
                             </div>
                             <div class="card glass" style="flex: 1; min-width: 120px; text-align: center; padding: 15px; margin: 0; background: rgba(255,255,255,0.03);">
                                 <div style="font-size: 0.8rem; color: var(--text-muted);">SGD 新幣</div>
-                                <div id="rate-sgd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">24.10</div>
+                                <div id="rate-sgd-display" style="font-size: 1.25rem; font-weight: 700; color: var(--accent-main); margin-top: 5px;">24.10（參考值）</div>
                             </div>
                         </div>
                     </div>
@@ -850,6 +853,6 @@
 
     <!-- Chart.js CDN -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="app.js?v=4"></script>
+    <script src="app.js?v=5"></script>
 </body>
 </html>

@@ -5,14 +5,19 @@ document.addEventListener('DOMContentLoaded', () => {
         HKD: 4.15,
         SGD: 24.1
     };
+    const syncedFxCurrencies = new Set();
 
     const updateSettingsUI = () => {
         const usdEl = document.getElementById('rate-usd-display');
         const hkdEl = document.getElementById('rate-hkd-display');
         const sgdEl = document.getElementById('rate-sgd-display');
-        if (usdEl) usdEl.innerText = fxRates.USD.toFixed(2);
-        if (hkdEl) hkdEl.innerText = fxRates.HKD.toFixed(2);
-        if (sgdEl) sgdEl.innerText = fxRates.SGD.toFixed(2);
+        if (usdEl) usdEl.innerText = fxRates.USD.toFixed(2) + (syncedFxCurrencies.has('USD') ? '' : '（參考值）');
+        if (hkdEl) hkdEl.innerText = fxRates.HKD.toFixed(2) + (syncedFxCurrencies.has('HKD') ? '' : '（參考值）');
+        if (sgdEl) sgdEl.innerText = fxRates.SGD.toFixed(2) + (syncedFxCurrencies.has('SGD') ? '' : '（參考值）');
+        const statusEl = document.getElementById('fx-rate-status');
+        if (statusEl) statusEl.textContent = syncedFxCurrencies.size === 3
+            ? '已取得 Yahoo Finance 報價，僅供參考。'
+            : '尚未完整取得報價；標示「參考值」的幣別使用預設匯率估算，並非即時行情。';
     };
 
     const fetchFxRates = async () => {
@@ -28,6 +33,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         let price = yahooData.chart.result[0].meta.regularMarketPrice;
                         if (price > 0) {
                             fxRates[cur] = price;
+                            syncedFxCurrencies.add(cur);
                         }
                     }
                 }
@@ -586,6 +592,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const collapsedCategories = new Set(['crypto', 'tw_stock', 'us_stock', 'bonds', 'commodity']);
 
 
+    const createEmptyState = () => ({
+        accounts: [],
+        transactions: [],
+        investments: [],
+        debts: [],
+        logs: [],
+        netWorthHistory: [],
+        baseCash: 0,
+        reserveCash: 0,
+        monthlyBudget: 0,
+        savingsGoal: 0
+    });
+
     // --- 3. 狀態管理與復原機制 (Undo System) ---
     // 改良版資料讀取：全新版本 V10 (支援全局日誌與持久化歷史)
     let state = JSON.parse(localStorage.getItem('financeStateV10'));
@@ -593,6 +612,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 嘗試從舊版本遷移
         const oldState = JSON.parse(localStorage.getItem('financeStateV9'));
         state = {
+            ...createEmptyState(),
             transactions: oldState ? oldState.transactions : [],
             investments: oldState ? oldState.investments : [],
             debts: oldState ? oldState.debts : [],
@@ -624,38 +644,6 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- 財務目標與預算設定 (V11+) ---
     if (state.monthlyBudget === undefined) state.monthlyBudget = 0;
     if (state.savingsGoal === undefined) state.savingsGoal = 0;
-
-    // --- Data Maintenance: Force Purge 170k Test Data ---
-    if (!localStorage.getItem('repair_170k_v2')) {
-        console.log('Running one-time data maintenance: Purging 170k test data...');
-        const amountToPurge = 170000;
-        
-        // 1. Identify debt IDs for 170k loans
-        const targetDebtIds = state.debts
-            .filter(d => d.total === amountToPurge || (d.name && d.name.includes('170000')))
-            .map(d => d.id);
-            
-        // 2. Filter Transactions
-        const initialTxCount = state.transactions.length;
-        state.transactions = state.transactions.filter(t => {
-            const isTargetAmount = Math.abs(t.amount) === amountToPurge;
-            const isLinked = t.linkId && targetDebtIds.includes(t.linkId);
-            const isNamed170k = (t.category && t.category.includes('170000')) || (t.relatedAsset && t.relatedAsset.includes('170000'));
-            
-            // 如果這筆交易是為了測試 17 萬信貸產生的（金額符合、或是名稱符合、或是連結到該債務），則移除
-            return !(isTargetAmount || isLinked || isNamed170k);
-        });
-        
-        // 3. Filter Debts
-        state.debts = state.debts.filter(d => !targetDebtIds.includes(d.id));
-        
-        // 4. Filter Logs
-        state.logs = state.logs.filter(l => !(Math.abs(l.amount) === amountToPurge || (l.description && l.description.includes('170000'))));
-
-        console.log(`Maintenance complete. Removed ${initialTxCount - state.transactions.length} transactions.`);
-        localStorage.setItem('repair_170k_v2', 'done');
-        localStorage.setItem('financeStateV10', JSON.stringify(state));
-    }
 
     let historyStack = JSON.parse(localStorage.getItem('historyStackV10')) || [];
 
@@ -1123,46 +1111,32 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- 歷史淨資產趨勢圖 (Line Chart) ---
     let currentTrendFilter = '30';
 
-    const backfillNetWorthHistory = () => {
-        if (!state.netWorthHistory) state.netWorthHistory = [];
-        if (state.netWorthHistory.length >= 5) return;
+    const hasFinancialData = () => ['accounts', 'transactions', 'investments', 'debts']
+        .some(key => state[key].length > 0) || state.baseCash !== 0 || state.reserveCash !== 0;
 
-        const history = [];
-        const today = new Date();
-        const dataToday = getCalculatedData();
-        let runningNetWorth = dataToday.netWorth;
-        let runningAssets = dataToday.totalAssets;
-        let runningDebts = dataToday.totalDebts;
-
-        for (let i = 0; i < 30; i++) {
-            const date = new Date(today.getTime() - i * 24 * 60 * 60 * 1000);
-            const dateStr = date.toISOString().split('T')[0];
-
-            if (i > 0) {
-                const nextDayDateStr = new Date(date.getTime() + 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-                const nextDayTxs = state.transactions.filter(t => t.date === nextDayDateStr);
-
-                nextDayTxs.forEach(t => {
-                    const amt = Number(t.amount) || 0;
-                    if (t.type === 'income') {
-                        runningNetWorth -= amt;
-                        runningAssets -= amt;
-                    } else if (t.type === 'expense') {
-                        runningNetWorth += amt;
-                        runningAssets += amt;
-                    }
-                });
+    // 僅彙整實際交易；沒有紀錄的月份顯示 0，不建立任何收支紀錄。
+    const getCashflowChartData = (transactions, now = new Date()) => {
+        const months = Array.from({ length: 6 }, (_, index) => {
+            const date = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
+            return {
+                key: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`,
+                label: `${date.getFullYear()}/${date.getMonth() + 1}${index === 5 ? '（本月）' : ''}`,
+                income: 0,
+                expense: 0
+            };
+        });
+        transactions.forEach(transaction => {
+            const month = months.find(item => item.key === String(transaction.date).slice(0, 7));
+            const amount = Number(transaction.amount);
+            if (month && Number.isFinite(amount) && (transaction.type === 'income' || transaction.type === 'expense')) {
+                month[transaction.type] += amount;
             }
-
-            history.unshift({
-                date: dateStr,
-                netWorth: runningNetWorth,
-                assets: runningAssets,
-                debts: runningDebts
-            });
-        }
-
-        state.netWorthHistory = history;
+        });
+        return {
+            labels: months.map(month => month.label),
+            income: months.map(month => month.income),
+            expense: months.map(month => month.expense)
+        };
     };
 
     const renderNetWorthTrendChart = () => {
@@ -1171,6 +1145,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!state.netWorthHistory) state.netWorthHistory = [];
         let dataPoints = [...state.netWorthHistory];
+        const emptyEl = document.getElementById('networth-history-empty');
+        if (emptyEl) emptyEl.hidden = dataPoints.length > 0;
         dataPoints.sort((a, b) => new Date(a.date) - new Date(b.date));
 
         if (currentTrendFilter === '30') {
@@ -1282,15 +1258,17 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = getCalculatedData();
 
         // 增量記錄今日淨值
-        if (state) {
+        if (hasFinancialData()) {
             if (!state.netWorthHistory) state.netWorthHistory = [];
-            const todayStr = new Date().toISOString().split('T')[0];
+            const now = new Date();
+            const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
             const existingIdx = state.netWorthHistory.findIndex(h => h.date === todayStr);
             const newRecord = {
                 date: todayStr,
                 netWorth: data.netWorth,
                 assets: data.totalAssets,
-                debts: data.totalDebts
+                debts: data.totalDebts,
+                source: 'observed'
             };
             if (existingIdx !== -1) {
                 state.netWorthHistory[existingIdx] = newRecord;
@@ -1325,7 +1303,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (savingsPctEl) {
             savingsPctEl.textContent = `${Math.round(data.savingsProgress)}%`;
             const remainingGoal = Math.max(0, data.goal - data.totalAssets);
-            savingsLabelEl.textContent = remainingGoal > 0 ? `距離目標還差 NT$ ${Math.round(remainingGoal).toLocaleString()}` : '🎉 已達成目標！';
+            savingsLabelEl.textContent = data.goal <= 0 ? '尚未設定存錢目標'
+                : remainingGoal > 0 ? `距離目標還差 NT$ ${Math.round(remainingGoal).toLocaleString()}` : '🎉 已達成目標！';
             savingsBarEl.style.width = `${data.savingsProgress}%`;
         }
 
@@ -1333,8 +1312,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const budgetPctEl = document.getElementById('budget-used-pct');
         const budgetBarEl = document.getElementById('budget-bar');
         if (budgetRemEl) {
-            budgetRemEl.textContent = `NT$ ${Math.round(data.budgetRemaining).toLocaleString()}`;
-            budgetPctEl.textContent = `已使用 ${Math.round(data.budgetProgress)}%`;
+            budgetRemEl.textContent = data.budget > 0 ? `NT$ ${Math.round(data.budgetRemaining).toLocaleString()}` : '未設定';
+            budgetPctEl.textContent = data.budget > 0 ? `已使用 ${Math.round(data.budgetProgress)}%` : '請先設定每月預算';
             budgetBarEl.style.width = `${data.budgetProgress}%`;
             
             // 預算顏色警示
@@ -1365,8 +1344,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (chartInstances.cashflow) {
-            chartInstances.cashflow.data.datasets[0].data[5] = data.tIncome;
-            chartInstances.cashflow.data.datasets[1].data[5] = data.tExpense;
+            const cashflow = getCashflowChartData(state.transactions);
+            chartInstances.cashflow.data.labels = cashflow.labels;
+            chartInstances.cashflow.data.datasets[0].data = cashflow.income;
+            chartInstances.cashflow.data.datasets[1].data = cashflow.expense;
             chartInstances.cashflow.update();
         }
     };
@@ -1495,7 +1476,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- 目標與預算設定事件 ---
     document.getElementById('set-goal-btn')?.addEventListener('click', () => {
-        const result = prompt('【設定長期存錢目標】\n請輸入您的目標資產總額 (NT$):', state.savingsGoal || 1000000);
+        const result = prompt('【設定長期存錢目標】\n請輸入您的目標資產總額 (NT$):', state.savingsGoal || '');
         if (result !== null && !isNaN(parseFloat(result))) {
             state.savingsGoal = parseFloat(result);
             saveState();
@@ -1503,7 +1484,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     document.getElementById('set-budget-btn')?.addEventListener('click', () => {
-        const result = prompt('【設定每月支出預算】\n請輸入您每個月的預算上限 (NT$):', state.monthlyBudget || 20000);
+        const result = prompt('【設定每月支出預算】\n請輸入您每個月的預算上限 (NT$):', state.monthlyBudget || '');
         if (result !== null && !isNaN(parseFloat(result))) {
             state.monthlyBudget = parseFloat(result);
             saveState();
@@ -2466,9 +2447,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const gInc = rCtx.createLinearGradient(0, 0, 0, 250); gInc.addColorStop(0, 'rgba(16, 185, 129, 0.9)'); gInc.addColorStop(1, 'rgba(16, 185, 129, 0.1)');
             const gExp = rCtx.createLinearGradient(0, 0, 0, 250); gExp.addColorStop(0, 'rgba(239, 68, 68, 0.9)'); gExp.addColorStop(1, 'rgba(239, 68, 68, 0.1)');
 
+            const cashflow = getCashflowChartData(state.transactions);
             chartInstances.cashflow = new Chart(rCtx, {
                 type: 'bar',
-                data: { labels: ['11月', '12月', '1月', '2月', '3月', '4月（本月）'], datasets: [{ label: '總收入', data: [0, 0, 0, 0, 0, 0], backgroundColor: gInc, borderRadius: 8 }, { label: '總支出', data: [0, 0, 0, 0, 0, 0], backgroundColor: gExp, borderRadius: 8 }] },
+                data: { labels: cashflow.labels, datasets: [{ label: '總收入', data: cashflow.income, backgroundColor: gInc, borderRadius: 8 }, { label: '總支出', data: cashflow.expense, backgroundColor: gExp, borderRadius: 8 }] },
                 options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, grid: { color: 'rgba(255, 255, 255, 0.05)', drawBorder: false } }, x: { grid: { display: false, drawBorder: false } } }, plugins: { legend: { position: 'top', align: 'end', labels: { usePointStyle: true } } } }
             });
         }
@@ -2623,7 +2605,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     initCharts();
-    backfillNetWorthHistory();
 
     const trendFilters = ['30d', '90d', 'all'];
     trendFilters.forEach(f => {
@@ -3167,6 +3148,36 @@ const ACCOUNT_PROVIDERS = {
     const exportBtn = document.getElementById('export-data-btn');
     const importBtn = document.getElementById('import-data-btn');
     const importFileInput = document.getElementById('import-file');
+    const resetBtn = document.getElementById('reset-data-btn');
+
+    const downloadBackup = (dataStr) => {
+        const blob = new Blob([dataStr], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Stoical_Backup_${new Date().toISOString().split('T')[0]}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+
+    const clearLegacyAndUndoData = () => {
+        ['financeStateV9', 'historyStackV10', 'repair_170k_v2'].forEach(key => localStorage.removeItem(key));
+    };
+
+    if (resetBtn) {
+        resetBtn.addEventListener('click', () => {
+            if (!confirm('確定清空所有財務資料嗎？\n\n帳戶、收支、投資、貸款、預算、存錢目標及歷史紀錄都會歸零。清空前會下載目前資料的備份，可透過匯入還原。')) return;
+            try {
+                const dataStr = localStorage.getItem('financeStateV10');
+                if (dataStr) downloadBackup(dataStr);
+                localStorage.setItem('financeStateV10', JSON.stringify(createEmptyState()));
+                clearLegacyAndUndoData();
+                window.location.reload();
+            } catch (error) {
+                alert('無法完成清空，請先匯出備份並確認瀏覽器允許儲存資料。');
+            }
+        });
+    }
 
     if (exportBtn) {
         exportBtn.addEventListener('click', () => {
@@ -3175,14 +3186,7 @@ const ACCOUNT_PROVIDERS = {
                 alert('目前沒有資料可供匯出！');
                 return;
             }
-            const blob = new Blob([dataStr], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            const dateStr = new Date().toISOString().split('T')[0];
-            a.href = url;
-            a.download = `Stoical_Backup_${dateStr}.json`;
-            a.click();
-            URL.revokeObjectURL(url);
+            downloadBackup(dataStr);
         });
     }
 
@@ -3206,6 +3210,7 @@ const ACCOUNT_PROVIDERS = {
                         throw new Error("無效的備份檔案格式");
                     }
                     localStorage.setItem('financeStateV10', JSON.stringify(jsonData));
+                    clearLegacyAndUndoData();
                     alert('✅ 資料匯入成功！系統即將重新載入。');
                     window.location.reload();
                 } catch (err) {
